@@ -122,6 +122,7 @@ class Theme:
 class Default:
     background = "white"
     timeout = 90
+    plantuml_limit_size = 16384
 
 
 class Limit:
@@ -132,6 +133,7 @@ class Limit:
 class Env:
     home = "DIAGRAM_MCP_HOME"
     timeout = "DIAGRAM_MCP_TIMEOUT"
+    plantuml_limit_size = "PLANTUML_LIMIT_SIZE"
 
 
 class PathName:

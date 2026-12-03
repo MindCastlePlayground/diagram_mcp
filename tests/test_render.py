@@ -1,5 +1,6 @@
 import json
 import os
+import struct
 import subprocess
 import sys
 import tempfile
@@ -179,6 +180,81 @@ class RenderTests(unittest.TestCase):
         self.assertIn("line 3", data[Field.hint])
         self.assertFalse(Path(self.out("mbad.svg")).exists())
 
+    def test_mermaid_png_sizes_to_diagram_bounds(self):
+        small_path = self.out("m_small.png")
+        small = self.body(self.call(Tool.render, {
+            Field.engine: "mermaid",
+            Field.format: "png",
+            Field.source: MERMAID_OK,
+            Field.output_path: small_path,
+        }))
+        self.assertTrue(small[Field.ok], small)
+        small_w, small_h = png_size(small_path)
+        self.assertLess(small_w, 600)
+        self.assertGreater(small_h, 40)
+
+        wide_src = "flowchart LR\n  " + " --> ".join(
+            f"N{i}[Node Number {i} With Longer Text]" for i in range(12)
+        ) + "\n"
+        wide_path = self.out("m_wide.png")
+        wide = self.body(self.call(Tool.render, {
+            Field.engine: "mermaid",
+            Field.format: "png",
+            Field.source: wide_src,
+            Field.output_path: wide_path,
+        }))
+        self.assertTrue(wide[Field.ok], wide)
+        wide_w, wide_h = png_size(wide_path)
+        self.assertGreater(wide_w, 1800)
+        self.assertGreater(wide_h, 60)
+
+        tall_src = "flowchart TD\n  " + " --> ".join(
+            f"N{i}[Step {i} Processing]" for i in range(18)
+        ) + "\n"
+        tall_path = self.out("m_tall.png")
+        tall = self.body(self.call(Tool.render, {
+            Field.engine: "mermaid",
+            Field.format: "png",
+            Field.source: tall_src,
+            Field.output_path: tall_path,
+        }))
+        self.assertTrue(tall[Field.ok], tall)
+        tall_w, tall_h = png_size(tall_path)
+        self.assertLess(tall_w, 600)
+        self.assertGreater(tall_h, 1200)
+
+    def test_excalidraw_bounds_include_text_and_default_shapes(self):
+        elements = [
+            {"type": "text", "x": 100, "y": 50, "text": "A very long title extending beyond x=100"},
+            {"type": "rectangle", "x": 50, "y": 100, "label": "Default Size Box"},
+        ]
+        png_path = self.out("ex_bounds.png")
+        res = self.body(self.call(Tool.render, {
+            Field.engine: "excalidraw",
+            Field.format: "png",
+            Field.scene: elements,
+            Field.output_path: png_path,
+        }))
+        self.assertTrue(res[Field.ok], res)
+        w, h = png_size(png_path)
+        self.assertGreater(w, 300)
+        self.assertGreater(h, 150)
+
+    def test_plantuml_tall_png_exceeds_default_4096_limit(self):
+        puml_tall = "@startuml\n" + "\n".join(
+            f"Alice -> Bob: message number {i}" for i in range(160)
+        ) + "\n@enduml\n"
+        png_path = self.out("puml_tall.png")
+        res = self.body(self.call(Tool.render, {
+            Field.engine: "plantuml",
+            Field.format: "png",
+            Field.source: puml_tall,
+            Field.output_path: png_path,
+        }))
+        self.assertTrue(res[Field.ok], res)
+        _, h = png_size(png_path)
+        self.assertGreater(h, 4096)
+
 
 class StdioTests(unittest.TestCase):
     def test_protocol_reports_plantuml_error(self):
@@ -240,6 +316,12 @@ class StdioTests(unittest.TestCase):
 
 def result_is_error(result: dict) -> bool:
     return bool(result["isError"])
+
+
+def png_size(path: str) -> tuple[int, int]:
+    data = Path(path).read_bytes()
+    assert data[:8] == b"\x89PNG\r\n\x1a\n"
+    return struct.unpack(">II", data[16:24])
 
 
 if __name__ == "__main__":

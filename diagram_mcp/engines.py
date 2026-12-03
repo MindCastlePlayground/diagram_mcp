@@ -158,9 +158,13 @@ class Plantuml:
         try:
             src = work / "diagram.puml"
             src.write_text(source, encoding="utf-8")
+            limit_size = os.environ.get(Env.plantuml_limit_size, "").strip()
+            if not (limit_size.isdigit() and int(limit_size) > 0):
+                limit_size = str(Default.plantuml_limit_size)
             cmd = [
                 PathName.java,
                 "-Djava.awt.headless=true",
+                f"-DPLANTUML_LIMIT_SIZE={limit_size}",
                 "-jar",
                 str(Paths.jar()),
                 "-charset",

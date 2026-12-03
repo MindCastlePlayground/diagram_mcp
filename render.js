@@ -66,7 +66,7 @@ class MermaidPage {
       deviceScaleFactor: 1,
     });
     await this.page.setContent(
-      "<!doctype html><html><head><meta charset=\"utf-8\"></head><body style=\"margin:0;background:#fff\"><div id=\"host\"></div></body></html>",
+      "<!doctype html><html><head><meta charset=\"utf-8\"><style>html,body{margin:0;padding:0;}#host{display:inline-block;line-height:0;}#host>svg{display:block;}</style></head><body><div id=\"host\"></div></body></html>",
     );
     const background = this.payload.background || "white";
     const valid = await this.page.evaluate((value) => CSS.supports("background-color", value), background);
@@ -126,15 +126,56 @@ class MermaidPage {
     const out = path.resolve(String(this.payload.output));
     fs.mkdirSync(path.dirname(out), { recursive: true });
     if (this.payload.format === "png") {
-      const host = await this.page.locator("#host").boundingBox();
-      if (!host || host.width < 1 || host.height < 1) {
+      const size = await this.page.evaluate(() => {
+        const svg = document.querySelector("#host > svg");
+        if (!svg) return null;
+        const vb = svg.viewBox && svg.viewBox.baseVal;
+        let width = vb && vb.width > 0 ? vb.width : 0;
+        let height = vb && vb.height > 0 ? vb.height : 0;
+        if (!width || !height) {
+          const rawW = svg.getAttribute("width") || "";
+          const rawH = svg.getAttribute("height") || "";
+          const attrW = parseFloat(rawW);
+          const attrH = parseFloat(rawH);
+          if (!width && Number.isFinite(attrW) && attrW > 0 && !rawW.includes("%")) {
+            width = attrW;
+          }
+          if (!height && Number.isFinite(attrH) && attrH > 0 && !rawH.includes("%")) {
+            height = attrH;
+          }
+        }
+        if (!width || !height) {
+          const rect = svg.getBoundingClientRect();
+          width = width || rect.width;
+          height = height || rect.height;
+        }
+        if (!(width > 0 && height > 0)) return null;
+        const ceilW = Math.ceil(width);
+        const ceilH = Math.ceil(height);
+        svg.style.maxWidth = "none";
+        svg.style.width = `${ceilW}px`;
+        svg.style.height = `${ceilH}px`;
+        svg.setAttribute("width", String(ceilW));
+        svg.setAttribute("height", String(ceilH));
+        return { width: ceilW, height: ceilH };
+      });
+      if (!size || size.width < 1 || size.height < 1) {
         throw new Error("mermaid produced an empty canvas");
       }
+      await this.page.setViewportSize({
+        width: Math.max(64, size.width),
+        height: Math.max(64, size.height),
+      });
+      const svgBox = await this.page.locator("#host > svg").boundingBox();
+      if (!svgBox || svgBox.width < 1 || svgBox.height < 1) {
+        throw new Error("mermaid produced an empty canvas");
+      }
+      const background = String(this.payload.background || "white").trim().toLowerCase();
       await this.page.screenshot({
         path: out,
         type: "png",
-        clip: host,
-        omitBackground: false,
+        clip: svgBox,
+        omitBackground: background === "transparent",
       });
     } else {
       fs.writeFileSync(out, meta.svg, "utf8");
@@ -310,25 +351,69 @@ function drawElement(rc, document, svg, el) {
   addText(document, svg, x + w / 2, y + h / 2, textOf(el), el.fontSize, el.strokeColor);
 }
 
+function estimateTextSize(value, fontSize) {
+  const text = String(value || "");
+  if (!text) return { w: 0, h: 0 };
+  const size = num(fontSize, 16);
+  const lines = text.split(/\r?\n/);
+  let maxUnits = 0;
+  for (const line of lines) {
+    let units = 0;
+    for (const ch of line) {
+      units += ch.charCodeAt(0) > 0x2e80 ? 1.05 : 0.65;
+    }
+    if (units > maxUnits) maxUnits = units;
+  }
+  return {
+    w: maxUnits * size,
+    h: lines.length * size * 1.3,
+  };
+}
+
 function bounds(elements) {
   let minX = Infinity;
   let minY = Infinity;
   let maxX = -Infinity;
   let maxY = -Infinity;
+  const include = (x1, y1, x2, y2) => {
+    minX = Math.min(minX, x1, x2);
+    minY = Math.min(minY, y1, y2);
+    maxX = Math.max(maxX, x1, x2);
+    maxY = Math.max(maxY, y1, y2);
+  };
   for (const el of elements) {
+    const type = String(el.type || "rectangle");
     const x = num(el.x, 0);
     const y = num(el.y, 0);
-    const w = num(el.width, 0);
-    const h = num(el.height, 0);
-    minX = Math.min(minX, x);
-    minY = Math.min(minY, y);
-    maxX = Math.max(maxX, x + w);
-    maxY = Math.max(maxY, y + h);
-    for (const point of pointsOf(el)) {
-      minX = Math.min(minX, point[0]);
-      minY = Math.min(minY, point[1]);
-      maxX = Math.max(maxX, point[0]);
-      maxY = Math.max(maxY, point[1]);
+    if (type === "line" || type === "arrow" || type === "freedraw") {
+      const pts = pointsOf(el);
+      for (const point of pts) {
+        include(point[0], point[1], point[0], point[1]);
+      }
+      const label = textOf(el);
+      if (label && pts.length >= 2) {
+        const mid = pts[Math.floor(pts.length / 2)];
+        const t = estimateTextSize(label, el.fontSize || 16);
+        include(mid[0] - t.w / 2, mid[1] - 10 - t.h / 2, mid[0] + t.w / 2, mid[1] - 10 + t.h / 2);
+      }
+      continue;
+    }
+    if (type === "text") {
+      const t = estimateTextSize(textOf(el), el.fontSize || 20);
+      const w = Math.max(num(el.width, 0), t.w);
+      const h = Math.max(num(el.height, 0), t.h);
+      include(x - w / 2, y - h / 2, x + w / 2, y + h / 2);
+      continue;
+    }
+    const w = Math.max(num(el.width, 120), 1);
+    const h = Math.max(num(el.height, 60), 1);
+    include(x, y, x + w, y + h);
+    const label = textOf(el);
+    if (label) {
+      const t = estimateTextSize(label, el.fontSize || 16);
+      const cx = x + w / 2;
+      const cy = y + h / 2;
+      include(cx - t.w / 2, cy - t.h / 2, cx + t.w / 2, cy + t.h / 2);
     }
   }
   if (!Number.isFinite(minX)) return { x: 0, y: 0, w: 400, h: 240 };
@@ -373,7 +458,7 @@ async function writePng(svg, output, width, height) {
       deviceScaleFactor: 1,
     });
     await page.setContent(
-      `<!doctype html><html><body style="margin:0;background:#fff">${svg}</body></html>`,
+      `<!doctype html><html><head><meta charset="utf-8"><style>html,body{margin:0;padding:0;background:#fff;}svg{display:block;}</style></head><body>${svg}</body></html>`,
     );
     const box = await page.locator("svg").boundingBox();
     await page.screenshot({
