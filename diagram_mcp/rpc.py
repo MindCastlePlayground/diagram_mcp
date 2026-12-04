@@ -3,6 +3,7 @@ import sys
 
 from .constants import JsonKey, Meta, Msg, RpcError, RpcMethod, RpcValue
 from .tools import ToolCatalog, ToolService
+from .workers import WORKERS
 
 
 class StdioClosed(Exception):
@@ -30,10 +31,11 @@ class McpServer:
     def handle(self, req: dict) -> dict | None:
         if not isinstance(req, dict):
             return Response.err(None, RpcError.invalid_request, Msg.invalid_request)
+        has_id = JsonKey.id in req
         req_id = req.get(JsonKey.id)
         method = req.get(JsonKey.method)
         params = req.get(JsonKey.params, {})
-        if method == RpcMethod.initialized:
+        if not has_id or (isinstance(method, str) and method.startswith("notifications/")):
             return None
         if method == RpcMethod.initialize:
             return Response.ok(req_id, self.init(params if isinstance(params, dict) else {}))
@@ -66,17 +68,20 @@ class StdioApp:
         self.server = server or McpServer()
 
     def run(self) -> None:
-        while True:
-            line = sys.stdin.readline()
-            if not line:
-                break
-            line = line.strip().lstrip("\ufeff")
-            if not line:
-                continue
-            try:
-                self.once(line)
-            except StdioClosed:
-                break
+        try:
+            while True:
+                line = sys.stdin.readline()
+                if not line:
+                    break
+                line = line.strip().lstrip("\ufeff")
+                if not line:
+                    continue
+                try:
+                    self.once(line)
+                except StdioClosed:
+                    break
+        finally:
+            WORKERS.close_all()
 
     def once(self, line: str) -> None:
         try:

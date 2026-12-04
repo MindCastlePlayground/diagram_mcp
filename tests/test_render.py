@@ -1,3 +1,4 @@
+import base64
 import json
 import os
 import struct
@@ -10,9 +11,11 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from diagram_mcp.constants import Field, Tool
+from diagram_mcp.cache import CACHE, OutputCleaner
+from diagram_mcp.constants import Env, Field, Tool
 from diagram_mcp.diagnostics import Caret, Excerpt, LinePick
-from diagram_mcp.tools import ToolService
+from diagram_mcp.rpc import McpServer
+from diagram_mcp.tools import ToolCatalog, ToolService
 
 
 PUML_OK = "@startuml\nAlice -> Bob: hello\n@enduml\n"
@@ -66,6 +69,9 @@ class RenderTests(unittest.TestCase):
         self.assertTrue(data["engines"]["plantuml"]["java"])
         self.assertTrue(data["engines"]["plantuml"]["jar"])
         self.assertTrue(data["engines"]["mermaid"]["bundle"])
+        self.assertTrue(data["engines"]["mermaid"]["chromium"])
+        self.assertTrue(data["engines"]["excalidraw"]["chromium"])
+        self.assertIn("cache", data)
 
     def test_plantuml_svg_png_and_class(self):
         svg = self.body(self.call(Tool.render, {
@@ -254,6 +260,229 @@ class RenderTests(unittest.TestCase):
         self.assertTrue(res[Field.ok], res)
         _, h = png_size(png_path)
         self.assertGreater(h, 4096)
+
+    def test_hidpi_scale_for_all_engines(self):
+        m1 = self.out("m1.png")
+        m2 = self.out("m2.png")
+        r1 = self.body(self.call(Tool.render, {
+            Field.engine: "mermaid", Field.format: "png", Field.source: MERMAID_OK,
+            Field.output_path: m1, Field.scale: 1,
+        }))
+        r2 = self.body(self.call(Tool.render, {
+            Field.engine: "mermaid", Field.format: "png", Field.source: MERMAID_OK,
+            Field.output_path: m2, Field.scale: 2,
+        }))
+        self.assertTrue(r1[Field.ok] and r2[Field.ok])
+        w1, h1 = png_size(m1)
+        w2, h2 = png_size(m2)
+        self.assertGreaterEqual(w2, int(w1 * 1.8))
+        self.assertGreaterEqual(h2, int(h1 * 1.8))
+
+        e1 = self.out("e1.png")
+        e2 = self.out("e2.png")
+        self.assertTrue(self.body(self.call(Tool.render, {
+            Field.engine: "excalidraw", Field.format: "png", Field.scene: SCENE,
+            Field.output_path: e1, Field.scale: 1,
+        }))[Field.ok])
+        self.assertTrue(self.body(self.call(Tool.render, {
+            Field.engine: "excalidraw", Field.format: "png", Field.scene: SCENE,
+            Field.output_path: e2, Field.scale: 2,
+        }))[Field.ok])
+        ew1, eh1 = png_size(e1)
+        ew2, eh2 = png_size(e2)
+        self.assertGreaterEqual(ew2, int(ew1 * 1.8))
+        self.assertGreaterEqual(eh2, int(eh1 * 1.8))
+
+        p1 = self.out("p1.png")
+        p2 = self.out("p2.png")
+        self.assertTrue(self.body(self.call(Tool.render, {
+            Field.engine: "plantuml", Field.format: "png", Field.source: PUML_OK,
+            Field.output_path: p1, Field.scale: 1,
+        }))[Field.ok])
+        self.assertTrue(self.body(self.call(Tool.render, {
+            Field.engine: "plantuml", Field.format: "png", Field.source: PUML_OK,
+            Field.output_path: p2, Field.scale: 2,
+        }))[Field.ok])
+        pw1, ph1 = png_size(p1)
+        pw2, ph2 = png_size(p2)
+        self.assertGreater(pw2, pw1)
+        self.assertGreater(ph2, ph1)
+
+        bad_scale = self.body(self.call(Tool.render, {
+            Field.engine: "mermaid", Field.format: "png", Field.source: MERMAID_OK,
+            Field.output_path: self.out("bad_scale.png"), Field.scale: 10,
+        }))
+        self.assertFalse(bad_scale[Field.ok])
+        self.assertTrue(bad_scale[Field.repairable])
+
+    def test_inline_png_and_svg_content(self):
+        png_res = self.call(Tool.render, {
+            Field.engine: "excalidraw",
+            Field.format: "png",
+            Field.scene: SCENE,
+            Field.output_path: self.out("inline.png"),
+            Field.inline: True,
+        })
+        self.assertFalse(png_res["isError"])
+        self.assertEqual(len(png_res["content"]), 2)
+        img_block = png_res["content"][1]
+        self.assertEqual(img_block["type"], "image")
+        self.assertEqual(img_block["mimeType"], "image/png")
+        raw = base64.b64decode(img_block["data"])
+        self.assertTrue(raw.startswith(b"\x89PNG\r\n\x1a\n"))
+
+        svg_res = self.call(Tool.render, {
+            Field.engine: "excalidraw",
+            Field.format: "svg",
+            Field.scene: SCENE,
+            Field.output_path: self.out("inline.svg"),
+            Field.inline: True,
+        })
+        self.assertEqual(len(svg_res["content"]), 2)
+        self.assertEqual(svg_res["content"][1]["type"], "text")
+        self.assertIn("<svg", svg_res["content"][1]["text"])
+
+    def test_mermaid_look_and_html_labels(self):
+        svg_path = self.out("mermaid_pure.svg")
+        res = self.body(self.call(Tool.render, {
+            Field.engine: "mermaid",
+            Field.format: "svg",
+            Field.source: MERMAID_OK,
+            Field.look: "handDrawn",
+            Field.html_labels: False,
+            Field.output_path: svg_path,
+        }))
+        self.assertTrue(res[Field.ok], res)
+        svg = Path(svg_path).read_text(encoding="utf-8")
+        self.assertIn("<svg", svg)
+        self.assertNotIn("<foreignObject", svg)
+
+    def test_plantuml_theme_and_png_syntax_error(self):
+        themed = self.body(self.call(Tool.render, {
+            Field.engine: "plantuml",
+            Field.format: "svg",
+            Field.source: PUML_OK,
+            Field.theme: "plain",
+            Field.output_path: self.out("themed.svg"),
+        }))
+        self.assertTrue(themed[Field.ok], themed)
+
+        bad_png_path = self.out("bad_puml.png")
+        bad_png = self.call(Tool.render, {
+            Field.engine: "plantuml",
+            Field.format: "png",
+            Field.source: PUML_BAD,
+            Field.output_path: bad_png_path,
+        })
+        self.assertTrue(bad_png["isError"])
+        data = self.body(bad_png)
+        self.assertFalse(data[Field.ok])
+        self.assertEqual(data[Field.line], 3)
+        self.assertTrue(data[Field.repairable])
+        self.assertFalse(Path(bad_png_path).exists())
+
+        bad_theme = self.body(self.call(Tool.render, {
+            Field.engine: "plantuml",
+            Field.source: PUML_OK,
+            Field.theme: "../invalid",
+        }))
+        self.assertFalse(bad_theme[Field.ok])
+        self.assertTrue(bad_theme[Field.repairable])
+
+    def test_excalidraw_multiline_styles_and_container_text(self):
+        doc = {
+            "type": "excalidraw",
+            "appState": {"viewBackgroundColor": "#f7f9fc"},
+            "elements": [
+                {
+                    "id": "box1",
+                    "type": "rectangle",
+                    "x": 20,
+                    "y": 20,
+                    "width": 160,
+                    "height": 80,
+                    "strokeStyle": "dashed",
+                    "roundness": {"type": 3},
+                    "opacity": 80,
+                    "angle": 0.1,
+                },
+                {
+                    "id": "txt1",
+                    "type": "text",
+                    "x": 0,
+                    "y": 0,
+                    "containerId": "box1",
+                    "text": "Line 1\nLine 2",
+                },
+            ],
+        }
+        out = self.out("ex_rich.svg")
+        res = self.body(self.call(Tool.render, {
+            Field.engine: "excalidraw",
+            Field.format: "svg",
+            Field.scene: doc,
+            Field.output_path: out,
+        }))
+        self.assertTrue(res[Field.ok], res)
+        svg = Path(out).read_text(encoding="utf-8")
+        self.assertIn("<tspan", svg)
+        self.assertIn("Line 1", svg)
+        self.assertIn("Line 2", svg)
+        self.assertIn("#f7f9fc", svg)
+        self.assertIn("rotate(", svg)
+        self.assertIn('opacity="0.8"', svg)
+
+    def test_cache_hit_and_no_orphan_dir_on_bad_input(self):
+        CACHE.clear()
+        p1 = self.out("cache1.svg")
+        p2 = self.out("cache2.svg")
+        r1 = self.body(self.call(Tool.render, {
+            Field.engine: "excalidraw", Field.format: "svg", Field.scene: SCENE, Field.output_path: p1,
+        }))
+        r2 = self.body(self.call(Tool.render, {
+            Field.engine: "excalidraw", Field.format: "svg", Field.scene: SCENE, Field.output_path: p2,
+        }))
+        self.assertTrue(r1[Field.ok] and r2[Field.ok])
+        self.assertFalse(r1.get(Field.cached, False))
+        self.assertTrue(r2.get(Field.cached, False))
+        self.assertEqual(Path(p1).read_bytes(), Path(p2).read_bytes())
+
+        orphan_dir = Path(self.tmp.name) / "should_not_exist"
+        bad = self.body(self.call(Tool.render, {
+            Field.engine: "mermaid",
+            Field.output_path: str(orphan_dir / "x.svg"),
+        }))
+        self.assertFalse(bad[Field.ok])
+        self.assertFalse(orphan_dir.exists())
+
+    def test_output_cleaner_prunes_oldest_files(self):
+        folder = Path(self.tmp.name) / "prune_dir"
+        folder.mkdir()
+        for i in range(5):
+            f = folder / f"f{i}.svg"
+            f.write_text("x", encoding="utf-8")
+            os.utime(f, (1000 + i, 1000 + i))
+        old_env = os.environ.get(Env.max_output_files)
+        os.environ[Env.max_output_files] = "3"
+        try:
+            removed = OutputCleaner.prune(folder)
+            self.assertEqual(removed, 2)
+            remaining = sorted(p.name for p in folder.iterdir())
+            self.assertEqual(remaining, ["f2.svg", "f3.svg", "f4.svg"])
+        finally:
+            if old_env is None:
+                os.environ.pop(Env.max_output_files, None)
+            else:
+                os.environ[Env.max_output_files] = old_env
+
+    def test_rpc_notifications_and_tool_annotations(self):
+        server = McpServer()
+        self.assertIsNone(server.handle({"jsonrpc": "2.0", "method": "notifications/cancelled", "params": {}}))
+        self.assertIsNone(server.handle({"jsonrpc": "2.0", "method": "custom/notify"}))
+        tools = {item["name"]: item for item in ToolCatalog.list()}
+        self.assertTrue(tools[Tool.compile]["annotations"]["readOnlyHint"])
+        self.assertTrue(tools[Tool.status]["annotations"]["readOnlyHint"])
+        self.assertFalse(tools[Tool.render]["annotations"]["readOnlyHint"])
 
 
 class StdioTests(unittest.TestCase):

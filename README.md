@@ -46,17 +46,34 @@ python3 -m diagram_mcp
 
 `cwd` 是本仓库根目录，不是它的父目录。Playwright 浏览器装在运行用户的缓存里，MCP 进程要使用同一个用户。
 
-输出默认写到当前工作目录的 `.diagram_mcp/output/`。设置 `DIAGRAM_MCP_HOME` 可改这个目录。`DIAGRAM_MCP_TIMEOUT` 是单次渲染秒数，默认 90。
+输出默认写到当前工作目录的 `.diagram_mcp/output/`，并自动按时间清理超出上限的旧文件。常用环境变量：
+
+| 环境变量 | 说明 | 默认值 |
+| --- | --- | --- |
+| `DIAGRAM_MCP_HOME` | 修改默认输出根目录 | 当前目录 `.diagram_mcp` |
+| `DIAGRAM_MCP_TIMEOUT` | 单次渲染超时秒数 | `90` |
+| `DIAGRAM_MCP_SCALE` | 默认 PNG 缩放倍率（1–4，如 `2` 生成高分屏 PNG） | `1` |
+| `DIAGRAM_MCP_CACHE_SIZE` | 内存渲染缓存条目数（`0` 关闭缓存） | `64` |
+| `DIAGRAM_MCP_MAX_OUTPUT_FILES` | 默认输出目录保留的最大文件数（`0` 不清理） | `200` |
+| `DIAGRAM_MCP_BROWSER_IDLE_MS` | 常驻 Chromium 空闲回收毫秒数 | `120000` |
+| `DIAGRAM_MCP_PLANTUML_SECURITY_PROFILE` | 透传给 PlantUML 的 `-DPLANTUML_SECURITY_PROFILE`（如 `SANDBOX`） | 未设置 |
 
 ## 工具
 
 | 工具 | 作用 |
 | --- | --- |
-| `diagram_compile(engine, source? / scene? / input_path?)` | 检查源码或场景，不保留成功文件 |
-| `diagram_render(engine, format?, source? / scene?, output_path?)` | 渲染成 `svg` 或 `png` |
-| `diagram_status()` | 查看 Java、jar、Node、Mermaid 和 roughjs 是否就绪 |
+| `diagram_compile(engine, source? / scene? / input_path?, ...)` | 检查源码或场景，不保留成功文件（只读） |
+| `diagram_render(engine, format?, source? / scene?, output_path?, scale?, inline?, ...)` | 渲染成 `svg` 或 `png` |
+| `diagram_status()` | 查看 Java、jar、Graphviz、Node、Mermaid、roughjs 和 Chromium 是否就绪（只读） |
 
-`engine` 取 `mermaid`、`plantuml`、`excalidraw`。Mermaid 还可传 `theme`（`default`、`base`、`dark`、`forest`、`neutral`）和 `background`。
+`engine` 取 `mermaid`、`plantuml`、`excalidraw`：
+
+- `theme`：Mermaid 支持 `default`、`base`、`dark`、`forest`、`neutral`；PlantUML 支持内置主题（如 `plain`、`cerulean`、`sketchy`）。
+- `background`：Mermaid 或 Excalidraw 的 CSS 背景色（默认 `white`，支持 `transparent`）。
+- `look`：Mermaid 风格，支持 `classic`、`handDrawn`。
+- `html_labels`：Mermaid 布尔开关，设为 `false` 可输出纯 SVG 文本（不含 `foreignObject`）。
+- `scale`：PNG 缩放倍率（`1`–`4`），Mermaid/Excalidraw 映射为 `deviceScaleFactor`，PlantUML 映射为 `-Sdpi`。
+- `inline`：`diagram_render` 设为 `true` 时，PNG 同时返回 MCP `image` 内容块（base64），SVG 同时返回内联文本，便于多模态 Agent 直接检视排版。
 
 和旧仓库的对应关系：
 
